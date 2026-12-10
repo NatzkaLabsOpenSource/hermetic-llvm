@@ -8,7 +8,7 @@ def _mtree_impl(ctx):
         if len(files) != 1:
             fail("{} must provide exactly one file".format(tgt.label))
         lines.append(
-            "%s uid=0 gid=0 time=1672560000 mode=0755 type=file content=%s" %
+            "%s uid=0 gid=0 time=1672560000 mode=0755 type=file nlink=1 content=%s" %
             (dst, files[0].path),
         )
 
@@ -53,7 +53,9 @@ def mtree_file_line(path, content):
     Returns:
         The mtree line.
     """
-    return "{} uid=0 gid=0 time=1672560000 mode=0644 type=file content={}".format(
+
+    # nlink=1: outputs Bazel stores as one inode must not become hard links, which proto cannot unpack.
+    return "{} uid=0 gid=0 time=1672560000 mode=0644 type=file nlink=1 content={}".format(
         path.replace(" ", "\\040"),
         content.replace(" ", "\\040"),
     )

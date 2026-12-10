@@ -1,0 +1,169 @@
+load("@bazel_lib//:bzl_library.bzl", "bzl_library")
+load("@bazel_lib//lib:run_binary.bzl", "run_binary")
+load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@llvm-project//:vars.bzl", "LLVM_VERSION_MAJOR")
+load("//prebuilt:platforms.bzl", "PLATFORMS")
+load("//prebuilt/llvm:llvm_release.bzl", "llvm_release")
+load(":sysroot.bzl", "sysroot_mtree")
+
+# Clang triple -> target platform.
+TARGETS = {
+    "aarch64-unknown-linux-gnu": "//platforms:linux_aarch64_gnu.2.35",
+    "aarch64-unknown-linux-musl": "//platforms:linux_aarch64_musl",
+    "x86_64-unknown-linux-gnu": "//platforms:linux_x86_64_gnu.2.35",
+    "x86_64-unknown-linux-musl": "//platforms:linux_x86_64_musl",
+}
+
+# Archive hosts: the LLVM prebuilt platforms except Intel macOS.
+HOSTS = [platform for platform in PLATFORMS if platform != "//platforms:macos_amd64"]
+
+# What a sysroot adds for its libc, the triple's last component.
+LIBCS = {
+    "gnu": {
+        "cfg_flags": [],
+        "includes": ["//runtimes/glibc:glibc_headers_include_search_directory"],
+        "libs": [
+            ":libgcc_s_link_script",
+            ":libunwind_link_script",
+            "//runtimes/glibc:glibc_library_search_directory",
+        ],
+    },
+    "musl": {
+        "cfg_flags": [
+            # rustc passes -static -no-pie for aarch64 musl, which -static-pie would contradict.
+            "-static",
+            # rustc surfaces linker warnings, and its -no-pie is unused once -static is given.
+            # A -W option here would not reach the driver's own diagnostics.
+            "-Qunused-arguments",
+        ],
+        "includes": ["//runtimes/musl:musl_headers_include_search_directory"],
+        "libs": ["//runtimes/musl:musl_library_search_directory"],
+    },
+}
+
+# Build tools pass a bare -lc++ (cc-rs with CXXSTDLIB=c++), so libc++.a carries libc++abi.
+run_binary(
+    name = "libcxx_with_abi",
+    srcs = [
+        "@llvm-project//libcxx:libcxx.static.gnu_link_name",
+        "@llvm-project//libcxxabi:libcxxabi.static.gnu_link_name",
+    ],
+    outs = ["libcxx_with_abi/libc++.a"],
+    args = [
+        "--format=gnu",
+        "qcL",
+        "$@",
+        "$(execpath @llvm-project//libcxx:libcxx.static.gnu_link_name)",
+        "$(execpath @llvm-project//libcxxabi:libcxxabi.static.gnu_link_name)",
+    ],
+    tags = ["manual"],
+    tool = "//tools:llvm-ar",
+)
+
+# On glibc, clang (--unwindlib=libunwind) and rustc (-lgcc_s) link the static libunwind
+# through these. It needs libpthread and libdl, which glibc before 2.34 keeps out of libc.
+[
+    write_file(
+        name = lib + "_link_script",
+        out = "link_scripts/{}.so".format(lib),
+        content = ["INPUT(libunwind.a AS_NEEDED(libpthread.so.0 libdl.so.2))"],
+        tags = ["manual"],
+    )
+    for lib in [
+        "libgcc_s",
+        "libunwind",
+    ]
+]
+
+[
+    sysroot_mtree(
+        name = "sysroot_mtree_" + triple,
+        cfg_flags = [
+            "-fuse-ld=lld",
+            "-rtlib=compiler-rt",
+            "--unwindlib=libunwind",
+            "-stdlib=libc++",
+        ] + LIBCS[triple.rsplit("-", 1)[1]]["cfg_flags"],
+        cxx_includes = [
+            "//runtimes/libcxx:libcxx_headers_include_search_directory",
+            "//runtimes/libcxx:libcxxabi_headers_include_search_directory",
+        ],
+        includes = LIBCS[triple.rsplit("-", 1)[1]]["includes"] + ["@kernel_headers//:kernel_headers_directory"],
+        libs = LIBCS[triple.rsplit("-", 1)[1]]["libs"] + [
+            ":libcxx_with_abi",
+            "//runtimes:crt_objects_directory",
+            "@llvm-project//libunwind:libunwind.static.gnu_link_name",
+        ],
+        resource_dir = "lib/clang/" + LLVM_VERSION_MAJOR,
+        resource_dirs = ["//runtimes:resource_directory_default"],
+        tags = ["manual"],
+        target_compatible_with = select({
+            "//platforms/config:" + triple.rsplit("-", 1)[1]: [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+        triple = triple,
+    )
+    for triple in TARGETS
+]
+
+[
+    platform_transition_filegroup(
+        name = "sysroot_" + triple,
+        srcs = [":sysroot_mtree_" + triple],
+        tags = ["manual"],
+        target_platform = platform,
+    )
+    for triple, platform in TARGETS.items()
+]
+
+# prebuilt_* archives package the published LLVM of this version instead of
+# building Stage 3, for pipelines without remote execution.
+[
+    llvm_release(
+        name = prefix + name,
+        bin_suffix = bin_suffix,
+        extra_files = {":cargo-crossenv.sh": "bin/cargo-crossenv"},
+        extra_links = [
+            triple + suffix
+            for triple in TARGETS
+            for suffix in [
+                "-clang",
+                "-clang++",
+            ]
+        ],
+        extra_mtrees = [":sysroot_" + triple for triple in TARGETS],
+        prebuilt = prefix == "prebuilt_",
+    )
+    for prefix in [
+        "",
+        "prebuilt_",
+    ]
+    for name, bin_suffix in [
+        ("crossenv_release", ""),
+        ("windows_crossenv_release", ".exe"),
+    ]
+]
+
+[
+    platform_transition_filegroup(
+        name = prefix + "for_" + platform.split(":")[1],
+        srcs = [
+            ":" + prefix + ("windows_crossenv_release" if "windows" in platform else "crossenv_release"),
+        ],
+        tags = ["manual"] if prefix else [],
+        target_platform = platform,
+    )
+    for prefix in [
+        "",
+        "prebuilt_",
+    ]
+    for platform in HOSTS
+]
+
+bzl_library(
+    name = "sysroot",
+    srcs = ["sysroot.bzl"],
+    visibility = ["//visibility:public"],
+    deps = ["//prebuilt:mtree"],
+)

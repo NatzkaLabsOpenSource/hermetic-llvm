@@ -41,7 +41,8 @@ bazel \
   --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1 \
   --repo_env=BAZEL_WINDOWS_SDK_EULA=1 \
   --remote_download_outputs=toplevel \
-  //prebuilt/llvm:all
+  //prebuilt/llvm:all \
+  //prebuilt/crossenv:all
 
 rm -rf release
 mkdir -p release
@@ -64,6 +65,32 @@ for ((i=0; i<${#PLATFORMS[@]}; i+=3)); do
 
   src="bazel-out/${platform_dir}-opt/bin/prebuilt/llvm/${target_name}.tar.zst"
   dest="release/llvm-toolchain-minimal-${LLVM_VERSION}-${archive_suffix}.tar.zst"
+
+  if [[ ! -f "${src}" ]]; then
+    echo "Expected archive not found at ${src}" >&2
+    exit 1
+  fi
+
+  cp "${src}" "${dest}"
+done
+
+# The full release version names these archives, so a single version string
+# locates them (llvm-<version> tag, llvm-crossenv-<version>-* asset).
+CROSSENV_PLATFORMS=(
+  linux_amd64_musl linux-amd64      crossenv_release
+  linux_arm64_musl linux-arm64      crossenv_release
+  macos_arm64      darwin-arm64     crossenv_release
+  windows_amd64    windows-amd64    windows_crossenv_release
+  windows_arm64    windows-arm64    windows_crossenv_release
+)
+
+for ((i=0; i<${#CROSSENV_PLATFORMS[@]}; i+=3)); do
+  platform_dir=${CROSSENV_PLATFORMS[i]}
+  archive_suffix=${CROSSENV_PLATFORMS[i+1]}
+  target_name=${CROSSENV_PLATFORMS[i+2]}
+
+  src="bazel-out/${platform_dir}-opt/bin/prebuilt/crossenv/${target_name}.tar.zst"
+  dest="release/llvm-crossenv-${BRANCH_PAYLOAD}-${archive_suffix}.tar.zst"
 
   if [[ ! -f "${src}" ]]; then
     echo "Expected archive not found at ${src}" >&2

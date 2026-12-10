@@ -4,6 +4,7 @@ bzl_library(
     name = "mtree",
     srcs = ["mtree.bzl"],
     visibility = ["//visibility:public"],
+    deps = ["@bazel_skylib//rules/directory:providers"],
 )
 
 bzl_library(

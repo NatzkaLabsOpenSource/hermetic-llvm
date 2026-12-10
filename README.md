@@ -491,7 +491,49 @@ cc_library(
 
 This is actively in progress. The goal is to produce working crossenv packages that mirror the Bazel toolchain contents so they can be reused by other build systems outside Bazel.
 
-Current packaging targets include:
+### Cross-compiling to Linux
+
+`//prebuilt/crossenv:for_<host>` packages the host's LLVM tools together with
+sysroots for these targets:
+
+| Target | C library | Linking |
+| --- | --- | --- |
+| `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | glibc 2.35 and later | glibc dynamic, C++ runtime static |
+| `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | musl | fully static |
+
+Releases publish them as `llvm-crossenv-<release>-<host>.tar.zst`, where
+`<release>` is the release tag without its `llvm-` prefix.
+
+Each sysroot holds the C library, Linux UAPI, libc++ and libunwind headers and
+libraries that the Bazel toolchain uses, and compiler-rt sits in Clang's
+resource directory. Clang loads `bin/<triple>.cfg` for `--target=<triple>` or
+for the `bin/<triple>-clang` and `bin/<triple>-clang++` links, so no further
+flags are needed:
+
+```sh
+bin/clang --target=x86_64-unknown-linux-gnu hello.c -o hello
+bin/aarch64-unknown-linux-musl-clang++ hello.cc -o hello
+```
+
+glibc programs run on systems with glibc 2.35 or newer. musl programs link
+statically; pass `-static-pie` to make them position-independent.
+
+For Rust, `bin/cargo-crossenv` sets the `cc` crate variables (`CC_<target>`,
+`CXX_<target>`, `AR_<target>`, `RANLIB_<target>`, `CXXSTDLIB_<target>`) and
+Cargo's linker for every `--target`. With `bin` on `PATH`:
+
+```sh
+cargo crossenv build --release --target x86_64-unknown-linux-gnu
+# Or export the variables into the current shell:
+eval "$(cargo-crossenv env aarch64-unknown-linux-musl)"
+```
+
+`//prebuilt/crossenv:prebuilt_for_<host>` builds the same archives around the
+published LLVM of the selected version instead of a Stage 3 compiler, so it
+needs no remote execution. `.github/workflows/crossenv-release.yml` publishes
+those for tags named `crossenv-<LLVM version>-<build>`.
+
+The LLVM tools alone are packaged by:
 
 - `//prebuilt/llvm:for_linux_amd64_musl`
 - `//prebuilt/llvm:for_linux_arm64_musl`

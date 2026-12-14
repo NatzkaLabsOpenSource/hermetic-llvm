@@ -60,16 +60,22 @@ def mtree_file_line(path, content):
         content.replace(" ", "\\040"),
     )
 
-def _entry(dest, prefix_len, f):
+def _entry(dest, prefix_len, rename, f):
     # Some kernel header archives were packed on macOS and carry AppleDouble files.
     if f.basename.startswith("._"):
         return None
-    return mtree_file_line(dest + "/" + f.path[prefix_len:], f.path)
+    path = f.path[prefix_len:]
+    if rename:
+        old, new = rename
+        if not path.startswith(old):
+            return None
+        path = new + path[len(old):]
+    return mtree_file_line(dest + "/" + path, f.path)
 
-def _mapper(dest, root):
+def _mapper(dest, root, rename):
     # A factory: map_each runs after analysis, when a loop variable would be stale.
     prefix_len = len(root) + 1
-    return lambda f: _entry(dest, prefix_len, f)
+    return lambda f: _entry(dest, prefix_len, rename, f)
 
 def _roots(target):
     """Returns (root path, files) pairs, files being placed relative to their root."""
@@ -82,7 +88,7 @@ def _roots(target):
         for f in target[DefaultInfo].files.to_list()
     ]
 
-def add_directory_entries(args, target, dest):
+def add_directory_entries(args, target, dest, rename = None):
     """Adds mtree entries placing a target's files under dest.
 
     Directories keep their layout; plain files land directly in dest.
@@ -91,6 +97,7 @@ def add_directory_entries(args, target, dest):
         args: The Args to add the entries to.
         target: A target providing files, directories or a DirectoryInfo.
         dest: Archive directory to place the files in.
+        rename: Optional (old, new) path prefixes; only files under old are added, under new.
 
     Returns:
         A depset of the files the entries archive.
@@ -99,7 +106,7 @@ def add_directory_entries(args, target, dest):
     for root, files in _roots(target):
         args.add_all(
             files,
-            map_each = _mapper(dest, root),
+            map_each = _mapper(dest, root, rename),
             expand_directories = True,
             allow_closure = True,
         )

@@ -491,7 +491,7 @@ cc_library(
 
 This is actively in progress. The goal is to produce working crossenv packages that mirror the Bazel toolchain contents so they can be reused by other build systems outside Bazel.
 
-### Cross-compiling to Linux
+### Cross-compiling to Linux and Windows
 
 `//prebuilt/crossenv:for_<host>` packages the host's LLVM tools together with
 sysroots for these targets:
@@ -500,20 +500,25 @@ sysroots for these targets:
 | --- | --- | --- |
 | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | glibc 2.35 and later | glibc dynamic, C++ runtime static |
 | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | musl | fully static |
+| `x86_64-w64-windows-gnu` | mingw-w64 with UCRT, Windows 10 and later | UCRT dynamic, C++ runtime static |
 
 Releases publish them as `llvm-crossenv-<release>-<host>.tar.zst`, where
 `<release>` is the release tag without its `llvm-` prefix.
 
-Each sysroot holds the C library, Linux UAPI, libc++ and libunwind headers and
-libraries that the Bazel toolchain uses, and compiler-rt sits in Clang's
-resource directory. Clang loads `bin/<triple>.cfg` for `--target=<triple>` or
-for the `bin/<triple>-clang` and `bin/<triple>-clang++` links, so no further
-flags are needed:
+Each sysroot holds the C library, Linux UAPI or Windows API, libc++ and
+libunwind headers and libraries that the Bazel toolchain uses, and compiler-rt
+sits in Clang's resource directory. Clang loads `bin/<triple>.cfg` for
+`--target=<triple>` or for the `bin/<triple>-clang` and `bin/<triple>-clang++`
+links, so no further flags are needed:
 
 ```sh
 bin/clang --target=x86_64-unknown-linux-gnu hello.c -o hello
 bin/aarch64-unknown-linux-musl-clang++ hello.cc -o hello
+bin/x86_64-w64-windows-gnu-clang++ hello.cc -o hello.exe
 ```
+
+The Windows sysroot also answers to `x86_64-w64-mingw32` and
+`x86_64-pc-windows-gnu`. Its programs need only system DLLs.
 
 glibc programs run on systems with glibc 2.35 or newer. musl programs link
 statically; pass `-static-pie` to make them position-independent.
@@ -527,6 +532,9 @@ cargo crossenv build --release --target x86_64-unknown-linux-gnu
 # Or export the variables into the current shell:
 eval "$(cargo-crossenv env aarch64-unknown-linux-musl)"
 ```
+
+For Windows, use Rust's `x86_64-pc-windows-gnullvm` target, which links with
+libunwind like this toolchain (`rustup target add x86_64-pc-windows-gnullvm`).
 
 `//prebuilt/crossenv:prebuilt_for_<host>` builds the same archives around the
 published LLVM of the selected version instead of a Stage 3 compiler, so it

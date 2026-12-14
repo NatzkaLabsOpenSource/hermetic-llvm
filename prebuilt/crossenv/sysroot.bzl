@@ -4,6 +4,7 @@ load("//prebuilt:mtree.bzl", "add_directory_entries", "mtree_file_line")
 
 def _sysroot_mtree_impl(ctx):
     sysroot = "sysroots/" + ctx.attr.triple
+    usr = sysroot + ("/" + ctx.attr.prefix if ctx.attr.prefix else "")
 
     cfg = ctx.actions.declare_file("{}/{}.cfg".format(ctx.label.name, ctx.attr.triple))
     ctx.actions.write(
@@ -13,16 +14,27 @@ def _sysroot_mtree_impl(ctx):
 
     content = ctx.actions.args()
     content.set_param_file_format("multiline")
-    content.add(mtree_file_line("bin/{}.cfg".format(ctx.attr.triple), cfg.path))
     inputs = [depset([cfg])]
+    for triple in [ctx.attr.triple] + ctx.attr.aliases:
+        content.add(mtree_file_line("bin/{}.cfg".format(triple), cfg.path))
     for targets, dest in [
-        (ctx.attr.includes, sysroot + "/usr/include"),
-        (ctx.attr.cxx_includes, sysroot + "/usr/include/c++/v1"),
-        (ctx.attr.libs, sysroot + "/usr/lib"),
+        (ctx.attr.includes, usr + "/include"),
+        (ctx.attr.cxx_includes, usr + "/include/c++/v1"),
+        (ctx.attr.libs, usr + "/lib"),
         (ctx.attr.resource_dirs, ctx.attr.resource_dir),
     ]:
         for target in targets:
             inputs.append(add_directory_entries(content, target, dest))
+
+    # Copies: Windows extractors can turn a directory symlink into a broken file link.
+    for alias in ctx.attr.aliases:
+        for target in ctx.attr.resource_dirs:
+            add_directory_entries(
+                content,
+                target,
+                ctx.attr.resource_dir,
+                rename = ("lib/{}/".format(ctx.attr.triple), "lib/{}/".format(alias)),
+            )
 
     out = ctx.actions.declare_file(ctx.label.name + ".mtree")
     ctx.actions.write(out, content)
@@ -39,23 +51,31 @@ sysroot_mtree = rule(
 
 Clang loads bin/<triple>.cfg for --target=<triple> or a <triple>-clang executable
 name, so the sysroot needs no flags from its users. Compiler runtimes go to the
-resource directory.
+resource directory. A file given twice keeps its later source, as installing the
+sources in order would.
 """,
     attrs = {
+        "aliases": attr.string_list(
+            doc = "Other spellings of the triple that Clang may be given, which get copies of its files.",
+        ),
         "cfg_flags": attr.string_list(
             doc = "Flags following --sysroot in the configuration file.",
         ),
         "cxx_includes": attr.label_list(
-            doc = "Directories merged into usr/include/c++/v1.",
+            doc = "Directories merged into <prefix>/include/c++/v1.",
             allow_files = True,
         ),
         "includes": attr.label_list(
-            doc = "Directories merged into usr/include.",
+            doc = "Directories merged into <prefix>/include.",
             allow_files = True,
         ),
         "libs": attr.label_list(
-            doc = "Files and directories merged into usr/lib.",
+            doc = "Files and directories merged into <prefix>/lib.",
             allow_files = True,
+        ),
+        "prefix": attr.string(
+            doc = "Directory under the sysroot holding include and lib.",
+            default = "usr",
         ),
         "resource_dir": attr.string(
             doc = "Archive path of Clang's resource directory, lib/clang/<major>.",

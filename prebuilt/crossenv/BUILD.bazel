@@ -1,18 +1,21 @@
 load("@bazel_lib//:bzl_library.bzl", "bzl_library")
+load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@bazel_lib//lib:run_binary.bzl", "run_binary")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@llvm-project//:vars.bzl", "LLVM_VERSION_MAJOR")
 load("//prebuilt:platforms.bzl", "PLATFORMS")
 load("//prebuilt/llvm:llvm_release.bzl", "llvm_release")
 load(":sysroot.bzl", "sysroot_mtree")
 
-# Clang triple -> target platform.
+# Clang triple -> (target platform, LIBCS key).
 TARGETS = {
-    "aarch64-unknown-linux-gnu": "//platforms:linux_aarch64_gnu.2.35",
-    "aarch64-unknown-linux-musl": "//platforms:linux_aarch64_musl",
-    "x86_64-unknown-linux-gnu": "//platforms:linux_x86_64_gnu.2.35",
-    "x86_64-unknown-linux-musl": "//platforms:linux_x86_64_musl",
+    "aarch64-unknown-linux-gnu": ("//platforms:linux_aarch64_gnu.2.35", "gnu"),
+    "aarch64-unknown-linux-musl": ("//platforms:linux_aarch64_musl", "musl"),
+    "x86_64-unknown-linux-gnu": ("//platforms:linux_x86_64_gnu.2.35", "gnu"),
+    "x86_64-unknown-linux-musl": ("//platforms:linux_x86_64_musl", "musl"),
+    "x86_64-w64-windows-gnu": ("//platforms:windows_x86_64", "mingw"),
 }
 
 # Archive hosts: the LLVM prebuilt platforms except Intel macOS.
@@ -22,7 +25,11 @@ HOSTS = [platform for platform in PLATFORMS if platform != "//platforms:macos_am
 LIBCS = {
     "gnu": {
         "cfg_flags": [],
-        "includes": ["//runtimes/glibc:glibc_headers_include_search_directory"],
+        "compatible": "//platforms/config:gnu",
+        "includes": [
+            "//runtimes/glibc:glibc_headers_include_search_directory",
+            "@kernel_headers//:kernel_headers_directory",
+        ],
         "libs": [
             ":libgcc_s_link_script",
             ":libunwind_link_script",
@@ -37,10 +44,51 @@ LIBCS = {
             # A -W option here would not reach the driver's own diagnostics.
             "-Qunused-arguments",
         ],
-        "includes": ["//runtimes/musl:musl_headers_include_search_directory"],
+        "compatible": "//platforms/config:musl",
+        "includes": [
+            "//runtimes/musl:musl_headers_include_search_directory",
+            "@kernel_headers//:kernel_headers_directory",
+        ],
         "libs": ["//runtimes/musl:musl_library_search_directory"],
     },
+    "mingw": {
+        # cc-rs passes rustc's LLVM triple, x86_64-pc-windows-gnu.
+        "aliases": ["x86_64-pc-windows-gnu"],
+        "cfg_flags": [],
+        "compatible": "@platforms//os:windows",
+        "includes": [
+            "@mingw//:mingw_generated_headers_crt_directory",
+            "@mingw//:mingw_w64_headers_crt_directory",
+            "@mingw//:mingw_w64_headers_include_directory",
+            # Last: its pthread headers replace placeholders in the CRT headers.
+            "@mingw//:mingw_w64_winpthreads_include_directory",
+        ],
+        "libs": [
+            ":libmsvcrt",
+            ":mingw_import_libraries",
+            "//runtimes/mingw:mingw_crt_library_search_directory",
+        ],
+        # Clang's MinGW driver searches <sysroot>/{include,lib}.
+        "prefix": "",
+    },
 }
+
+# Clang and rustc link -lmsvcrt, which mingw-w64 makes the default CRT, here UCRT.
+copy_file(
+    name = "libmsvcrt",
+    src = "//runtimes/mingw:ucrt",
+    out = "mingw/libmsvcrt.a",
+    tags = ["manual"],
+)
+
+# mingw-w64 installs msvcrt.dll's import library as libmsvcrt-os.a when UCRT is the default.
+copy_to_directory(
+    name = "mingw_import_libraries",
+    srcs = ["//runtimes/mingw:mingw_import_libraries_directory"],
+    replace_prefixes = {"libmsvcrt.a": "libmsvcrt-os.a"},
+    root_paths = ["runtimes/mingw/mingw_import_libraries_directory"],
+    tags = ["manual"],
+)
 
 # Build tools pass a bare -lc++ (cc-rs with CXXSTDLIB=c++), so libc++.a carries libc++abi.
 run_binary(
@@ -79,32 +127,34 @@ run_binary(
 [
     sysroot_mtree(
         name = "sysroot_mtree_" + triple,
+        aliases = LIBCS[libc].get("aliases", []),
         cfg_flags = [
             "-fuse-ld=lld",
             "-rtlib=compiler-rt",
             "--unwindlib=libunwind",
             "-stdlib=libc++",
-        ] + LIBCS[triple.rsplit("-", 1)[1]]["cfg_flags"],
+        ] + LIBCS[libc]["cfg_flags"],
         cxx_includes = [
             "//runtimes/libcxx:libcxx_headers_include_search_directory",
             "//runtimes/libcxx:libcxxabi_headers_include_search_directory",
         ],
-        includes = LIBCS[triple.rsplit("-", 1)[1]]["includes"] + ["@kernel_headers//:kernel_headers_directory"],
-        libs = LIBCS[triple.rsplit("-", 1)[1]]["libs"] + [
+        includes = LIBCS[libc]["includes"],
+        libs = LIBCS[libc]["libs"] + [
             ":libcxx_with_abi",
             "//runtimes:crt_objects_directory",
             "@llvm-project//libunwind:libunwind.static.gnu_link_name",
         ],
+        prefix = LIBCS[libc].get("prefix", "usr"),
         resource_dir = "lib/clang/" + LLVM_VERSION_MAJOR,
         resource_dirs = ["//runtimes:resource_directory_default"],
         tags = ["manual"],
         target_compatible_with = select({
-            "//platforms/config:" + triple.rsplit("-", 1)[1]: [],
+            LIBCS[libc]["compatible"]: [],
             "//conditions:default": ["@platforms//:incompatible"],
         }),
         triple = triple,
     )
-    for triple in TARGETS
+    for triple, (_, libc) in TARGETS.items()
 ]
 
 [
@@ -114,7 +164,7 @@ run_binary(
         tags = ["manual"],
         target_platform = platform,
     )
-    for triple, platform in TARGETS.items()
+    for triple, (platform, _) in TARGETS.items()
 ]
 
 # prebuilt_* archives package the published LLVM of this version instead of

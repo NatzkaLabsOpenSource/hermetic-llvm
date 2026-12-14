@@ -20,8 +20,16 @@ die() {
   exit 1
 }
 
+# Clang has no spelling for rustc's windows-gnullvm environment.
+clang_triple() {
+  case $1 in
+    *-pc-windows-gnullvm) printf '%s' "${1%%-*}-w64-windows-gnu" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 require() {
-  [ -f "$bin/$1.cfg" ] || die "no sysroot for $1 in $(dirname -- "$bin")"
+  [ -f "$bin/$(clang_triple "$1").cfg" ] || die "no sysroot for $1 in $(dirname -- "$bin")"
 }
 
 quote() {
@@ -31,13 +39,14 @@ quote() {
 exports() {
   lower=$(printf '%s' "$1" | tr '.-' '__')
   upper=$(printf '%s' "$lower" | tr 'a-z' 'A-Z')
+  clang=$(clang_triple "$1")
   for setting in \
-    "CC_$lower=$bin/$1-clang" \
-    "CXX_$lower=$bin/$1-clang++" \
+    "CC_$lower=$bin/$clang-clang" \
+    "CXX_$lower=$bin/$clang-clang++" \
     "AR_$lower=$bin/llvm-ar" \
     "RANLIB_$lower=$bin/llvm-ranlib" \
     "CXXSTDLIB_$lower=c++" \
-    "CARGO_TARGET_${upper}_LINKER=$bin/$1-clang"; do
+    "CARGO_TARGET_${upper}_LINKER=$bin/$clang-clang"; do
     printf 'export %s=%s\n' "${setting%%=*}" "$(quote "${setting#*=}")"
   done
 }

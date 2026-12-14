@@ -85,7 +85,7 @@ macOS, ask the user to run it there.
      echo //prebuilt/crossenv:for_$h //prebuilt/crossenv:prebuilt_for_$h; done)
    ```
 
-3. Build the archive for this machine and smoke-test all four targets:
+3. Build the archive for this machine and smoke-test all five targets:
 
    ```bash
    case $(uname -m) in x86_64) h=linux_amd64_musl; host=x86_64 ;; aarch64) h=linux_arm64_musl; host=aarch64 ;; esac
@@ -94,18 +94,22 @@ macOS, ask the user to run it there.
    t=$(mktemp -d); tar --zstd -xf "$archive" -C "$t"
    printf '#include <stdio.h>\nint main(void){puts("c ok");return 0;}\n' > "$t/h.c"
    printf '#include <stdexcept>\n#include <cstdio>\nint main(){try{throw std::runtime_error("x");}catch(const std::exception&){std::puts("c++ ok");}}\n' > "$t/h.cc"
-   for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+   for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-w64-windows-gnu; do
      "$t/bin/clang" --target=$triple -Wall -Werror "$t/h.c" -o "$t/c_$triple"
      "$t/bin/$triple-clang++" "$t/h.cc" -o "$t/cc_$triple"
    done
+   "$t/bin/clang" --target=x86_64-pc-windows-gnu "$t/h.c" -o "$t/c_x86_64-pc-windows-gnu"
    "$t/cc_$host-unknown-linux-gnu" && "$t/cc_$host-unknown-linux-musl"
    "$t/bin/llvm-objdump" -T "$t/cc_x86_64-unknown-linux-gnu" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
    file "$t"/cc_*-musl
+   "$t/bin/llvm-readobj" --coff-imports "$t/cc_x86_64-w64-windows-gnu.exe" | grep Name: | sort -u
    ```
 
    Expect `c++ ok` twice, a glibc version no newer than the floor set in `TARGETS` of
-   `prebuilt/crossenv/BUILD.bazel` (2.35), and `statically linked` for both musl
-   binaries. Delete `$t` afterwards.
+   `prebuilt/crossenv/BUILD.bazel` (2.35), `statically linked` for both musl
+   binaries, and only `KERNEL32.dll` and `api-ms-win-crt-*` DLLs imported by the
+   Windows binary, which can't run here. `x86_64-pc-windows-gnu` is the triple cc-rs
+   passes for Rust's `x86_64-pc-windows-gnullvm`. Delete `$t` afterwards.
 4. Optionally, when the release workflow or scripts changed, run the release script the
    way CI does and delete its output:
    `GITHUB_REF_NAME=crossenv-<LLVM_VERSION>-999 bash .github/workflows/crossenv-release.sh && rm -rf release`.
